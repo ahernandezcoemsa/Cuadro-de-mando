@@ -121,39 +121,160 @@ document.addEventListener('click',act);document.addEventListener('keydown',e=>{i
 let rt,w=innerWidth;addEventListener('resize',()=>{if(innerWidth!==w){w=innerWidth;clearTimeout(rt);rt=setTimeout(render,150)}});
 render();
 
-// ---- carga de balanzas mensuales (localStorage + respaldo IndexedDB) ----
+// ---- carga de balanzas mensuales (meses anteriores y siguientes · localStorage + IndexedDB) ----
 const MN=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
-const mlab=k=>MN[(k-1)%12]+(k>12?' '+(26+Math.floor((k-1)/12)):'');
-const per=k=>(2026+Math.floor((k-1)/12))+'-'+String((k-1)%12+1).padStart(2,'0');
+
+function mlab(m){
+  const z=m-1;
+  const yr=2026+Math.floor(z/12);
+  const mo=((z%12)+12)%12;
+  const yy=String(((yr%100)+100)%100).padStart(2,'0');
+  return MN[mo]+(yr===2026?'':' '+yy);
+}
+
+function per(m){
+  const z=m-1;
+  const yr=2026+Math.floor(z/12);
+  const mo=((z%12)+12)%12+1;
+  return yr+'-'+String(mo).padStart(2,'0');
+}
+
+function periodToM(ym){
+  const m=/^(\d{4})-(\d{2})$/.exec(String(ym||'').trim());
+  if(!m)return null;
+  const yr=Number(m[1]),mo=Number(m[2]);
+  if(mo<1||mo>12)return null;
+  return (yr-2026)*12+mo;
+}
+
+function candidatePeriods(detectedList=[]){
+  const set=new Set(detectedList);
+  const minM=Math.min(...R.map(r=>r.m),1);
+  const maxM=Math.max(...R.map(r=>r.m),10);
+  for(let m=minM-24;m<=maxM+12;m++)set.add(per(m));
+  return [...set].sort();
+}
+
 const clean=s=>String(s==null?'':s).replace(/[<>&"]/g,' ').trim();
 const norm=s=>String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
-const BASE=R.slice(),BASE_CC=D.cc.slice(),BASEMAX=10;
-const STORE_KEY='cuadro_mando_2026_balanzas_v1';
+const BASE=R.slice(),BASE_CC=D.cc.slice();
+const STORE_KEY='cuadro_mando_2026_balanzas_v2';
 let LOADED=[],ready=true,canWrite=true,P=null,dbMsg='Almacenamiento local listo en este navegador (base ene–oct 2026 incluida).';
-const lastK=()=>BASEMAX+LOADED.length;
+let ALL_M=[1,2,3,4,5,6,7,8,9,10];
 
-function openIDB(){return new Promise((res,rej)=>{if(!('indexedDB' in window))return rej(new Error('no idb'));
-const req=indexedDB.open('cuadro_mando_2026_db',1);
-req.onupgradeneeded=()=>req.result.createObjectStore('meses',{keyPath:'periodo'});
-req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error)})}
+function syncMonthAxis(keepRange=true){
+  const u=[...new Set(R.map(r=>r.m))].sort((a,b)=>a-b);
+  ALL_M=u.length?u:[1,2,3,4,5,6,7,8,9,10];
+  M=ALL_M.map(m=>mlab(m));
+  if(!keepRange||ALL_M.indexOf(S.a)===-1)S.a=ALL_M[0];
+  if(!keepRange||ALL_M.indexOf(S.b)===-1)S.b=ALL_M[ALL_M.length-1];
+  if(ALL_M.indexOf(S.a)>ALL_M.indexOf(S.b))S.a=S.b;
+}
 
-async function idbGetAll(){const db=await openIDB();return new Promise((res,rej)=>{const tx=db.transaction('meses','readonly');
-const req=tx.objectStore('meses').getAll();req.onsuccess=()=>res(req.result||[]);req.onerror=()=>rej(req.error)})}
+F=(o={})=>{
+  const ia=ALL_M.indexOf(S.a),ib=ALL_M.indexOf(S.b);
+  const lo=ia===-1?-Infinity:ia,hi=ib===-1?Infinity:ib;
+  return R.filter(r=>{
+    const im=ALL_M.indexOf(r.m);
+    return im>=lo&&im<=hi&&(o.nocc||!S.cc||r.cc===S.cc)&&(o.nocc||!S.dp||r.dp===S.dp);
+  });
+};
 
-async function idbPut(doc){const db=await openIDB();return new Promise((res,rej)=>{const tx=db.transaction('meses','readwrite');
-tx.objectStore('meses').put(doc);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error)})}
+months=()=>{
+  const ia=ALL_M.indexOf(S.a),ib=ALL_M.indexOf(S.b);
+  if(ia===-1||ib===-1)return ALL_M.slice();
+  return ALL_M.slice(Math.min(ia,ib),Math.max(ia,ib)+1);
+};
 
-async function idbDel(periodo){const db=await openIDB();return new Promise((res,rej)=>{const tx=db.transaction('meses','readwrite');
-tx.objectStore('meses').delete(periodo);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error)})}
+kpis=()=>{
+  const rows=F(),t=tot(rows),last=tot(rows.filter(r=>r.m===S.b));
+  const idxB=ALL_M.indexOf(S.b);
+  const prevM=idxB>0?ALL_M[idxB-1]:null;
+  const prev=prevM!=null?tot(R.filter(r=>r.m===prevM&&(!S.cc||r.cc===S.cc)&&(!S.dp||r.dp===S.dp))):null;
+  const dl=(c,p,good)=>{
+    if(!prev||p==null||!p)return'';
+    const d=(c-p)/Math.abs(p),ok=good?d>=0:d<=0;
+    return`<div class="s">${mlab(S.b)} vs ${mlab(prevM)}: <b style="color:var(${ok?'--good':'--neg'})">${d>=0?'▲':'▼'} ${pc(Math.abs(d))}</b></div>`;
+  };
+  const perVal=(t.by['Costo de Personal']||0)+(t.by['Costo Personal Adm']||0);
+  return`<div class="k">${[['Ingresos',fm(t.i),dl(last.i,prev&&prev.i,true)],['Costos y gastos',fm(t.g),dl(last.g,prev&&prev.g,false)],['Resultado operativo',`<span style="color:var(${t.res<0?'--neg':'--ink'})">${fm(t.res)}</span>`,prev?`<div class="s">${mlab(S.b)}: ${fm(last.res)} · ${mlab(prevM)}: ${fm(prev.res)}</div>`:''],['Margen operativo',pc(t.mg),'<div class="s">Resultado / ingresos</div>'],['Personal / ingresos',t.i>0?pc(perVal/t.i):'—',`<div class="s">${fm(perVal)} (operativo + adm.)</div>`]].map(k=>`<div class="card"><div class="s">${k[0]}</div><div class="v">${k[1]}</div>${k[2]}</div>`).join('')}</div>`;
+};
 
-function readLocalDocs(){try{const raw=localStorage.getItem(STORE_KEY);if(!raw)return null;const arr=JSON.parse(raw);return Array.isArray(arr)?arr:null}catch(e){return null}}
+fill=()=>{
+  $('#a').innerHTML=$('#b').innerHTML=ALL_M.map(m=>`<option value="${m}">${mlab(m)}</option>`).join('');
+  $('#cc').innerHTML=opts([...D.cc].sort(),'Todos los centros');
+  dpo();
+};
 
-function writeLocalDocs(docs){try{localStorage.setItem(STORE_KEY,JSON.stringify(docs));return true}catch(e){return false}}
+const origAct=act;
+act=e=>{
+  if(e.target.closest&&e.target.closest('#rs')){
+    Object.assign(S,{a:ALL_M[0],b:ALL_M[ALL_M.length-1],cc:'',dp:'',my:'',ac:''});
+    dpo();render();return;
+  }
+  return origAct(e);
+};
+
+function openIDB(){
+  return new Promise((res,rej)=>{
+    if(!('indexedDB' in window))return rej(new Error('no idb'));
+    const req=indexedDB.open('cuadro_mando_2026_db',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('meses',{keyPath:'periodo'});
+    req.onsuccess=()=>res(req.result);
+    req.onerror=()=>rej(req.error);
+  });
+}
+
+async function idbGetAll(){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction('meses','readonly');
+    const req=tx.objectStore('meses').getAll();
+    req.onsuccess=()=>res(req.result||[]);
+    req.onerror=()=>rej(req.error);
+  });
+}
+
+async function idbPut(doc){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction('meses','readwrite');
+    tx.objectStore('meses').put(doc);
+    tx.oncomplete=()=>res();
+    tx.onerror=()=>rej(tx.error);
+  });
+}
+
+async function idbDel(periodo){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction('meses','readwrite');
+    tx.objectStore('meses').delete(periodo);
+    tx.oncomplete=()=>res();
+    tx.onerror=()=>rej(tx.error);
+  });
+}
+
+function readLocalDocs(){
+  try{
+    const raw=localStorage.getItem(STORE_KEY);
+    if(!raw)return null;
+    const arr=JSON.parse(raw);
+    return Array.isArray(arr)?arr:null;
+  }catch(e){return null}
+}
+
+function writeLocalDocs(docs){
+  try{
+    localStorage.setItem(STORE_KEY,JSON.stringify(docs));
+    return true;
+  }catch(e){return false}
+}
 
 async function saveMonthDoc(doc){
   const map=new Map(LOADED.map(x=>[x.periodo,x]));
   map.set(doc.periodo,doc);
-  const all=[...map.values()];
+  const all=[...map.values()].sort((a,b)=>a.periodo.localeCompare(b.periodo));
   const okLocal=writeLocalDocs(all);
   try{await idbPut(doc)}catch(e){if(!okLocal)throw e}
   apply(all);
@@ -167,66 +288,91 @@ async function deleteMonthDoc(periodo){
 }
 
 // fila guardada: [Mayor, CC, Departamento, Cuenta, Descripción, Saldo inicial, Cargos, Abonos, Saldo final, EdR]
-function maps(){const my=Object.assign({},D.map.my),cc=Object.assign({},D.map.cc),ds=Object.assign({},D.map.ds);
-for(const d of LOADED)for(const r of d.filas){my[r[3]]=my[r[3]]||r[0];cc[r[2]]=cc[r[2]]||r[1];ds[r[3]]=ds[r[3]]||r[4]}return{my,cc,ds}}
+function maps(){
+  const my=Object.assign({},D.map.my),cc=Object.assign({},D.map.cc),ds=Object.assign({},D.map.ds);
+  for(const d of LOADED){
+    for(const r of d.filas){
+      my[r[3]]=my[r[3]]||r[0];
+      cc[r[2]]=cc[r[2]]||r[1];
+      ds[r[3]]=ds[r[3]]||r[4];
+    }
+  }
+  return{my,cc,ds};
+}
 
 function apply(docs){
-  const by={};for(const d of docs)if(d&&Array.isArray(d.filas))by[d.periodo]=d;
-  LOADED=[];for(let k=BASEMAX+1;by[per(k)];k++)LOADED.push(by[per(k)]);
-  const wasLast=S.b===M.length;
+  const valid=(Array.isArray(docs)?docs:[])
+    .filter(d=>d&&periodToM(d.periodo)!==null&&Array.isArray(d.filas))
+    .sort((a,b)=>a.periodo.localeCompare(b.periodo));
+  LOADED=valid;
   const extra=[];
-  LOADED.forEach((d,i)=>{
+  for(const d of LOADED){
+    const mIdx=periodToM(d.periodo);
+    if(mIdx===null)continue;
     for(const r of d.filas){
-      const my=clean(r[0]);if(!D.my.includes(my))continue;
+      const my=clean(r[0]);
+      if(!D.my.includes(my))continue;
       const e=Number(r[9])||0;
-      if(e)extra.push({m:BASEMAX+1+i,cc:clean(r[1]),dp:clean(r[2]),my,ac:clean(r[4]),v:my==='Ingresos'?e:-e})
+      if(e)extra.push({m:mIdx,cc:clean(r[1]),dp:clean(r[2]),my,ac:clean(r[4]),v:my==='Ingresos'?e:-e});
     }
-  });
+  }
   R=BASE.concat(extra);
-  M=Array.from({length:lastK()},(_,i)=>mlab(i+1));
+  syncMonthAxis(true);
   D.cc=[...new Set([...BASE_CC,...R.map(r=>r.cc)].filter(Boolean))].sort();
-  if(wasLast||S.b>M.length)S.b=M.length;
-  if(S.a>S.b)S.a=S.b;
   if(S.cc&&!D.cc.includes(S.cc))S.cc='';
   fill();render();panel();
 }
 
-function num(v){if(typeof v==='number')return isFinite(v)?v:0;if(v==null||v==='')return 0;let s=String(v).replace(/[$,\s]/g,'');if(/^\(.*\)$/.test(s))s='-'+s.slice(1,-1);const n=Number(s);if(!isFinite(n))throw new Error('Importe no numérico: '+clean(v));return n}
+function num(v){
+  if(typeof v==='number')return isFinite(v)?v:0;
+  if(v==null||v==='')return 0;
+  let s=String(v).replace(/[$,\s]/g,'');
+  if(/^\(.*\)$/.test(s))s='-'+s.slice(1,-1);
+  const n=Number(s);
+  if(!isFinite(n))throw new Error('Importe no numérico: '+clean(v));
+  return n;
+}
 
 function periodOf(v){
   if(v==null||v==='')return'';
-  if(typeof v==='number'){const d=new Date(Math.round((v-25569)*864e5));return d.toISOString().slice(0,7)}
+  if(typeof v==='number'){
+    const d=new Date(Math.round((v-25569)*864e5));
+    return d.toISOString().slice(0,7);
+  }
   if(v instanceof Date&&!isNaN(v))return v.toISOString().slice(0,7);
   let s=norm(v),m;
-  if(m=s.match(/^(\d{4})-(\d\d)/))return m[1]+'-'+m[2];
-  if(m=s.match(/^(?:\d{1,2}\/)?(\d{1,2})\/(\d{4})$/))return m[2]+'-'+m[1].padStart(2,'0');
-  return''
+  if((m=s.match(/^(\d{4})-(\d\d)/)))return m[1]+'-'+m[2];
+  if((m=s.match(/^(?:\d{1,2}\/)?(\d{1,2})\/(\d{4})$/)))return m[2]+'-'+m[1].padStart(2,'0');
+  return'';
 }
 
 function parseSheet(aoa){
   const h=aoa.findIndex(r=>r&&r.some(c=>norm(c)==='cuenta')&&r.some(c=>norm(c).includes('cargos')));
   if(h<0)throw new Error('No encontré los encabezados "Cuenta" y "Total de cargos".');
   const H=aoa[h].map(norm),col=(...t)=>H.findIndex(x=>t.some(y=>x.includes(y)));
-  const c={cta:H.indexOf('cuenta'),dp:col('departamento'),ds:col('descripcion'),si:col('saldo inicial'),ca:col('cargos'),ab:col('abonos'),sf:col('saldo final'),mes:col('mes/ano','mes / ano'),cc:H.indexOf('cc')>=0?H.indexOf('cc'):col('centro de costo'),edr:H.indexOf('edr')};
+  const c={
+    cta:H.indexOf('cuenta'),dp:col('departamento'),ds:col('descripcion'),
+    si:col('saldo inicial'),ca:col('cargos'),ab:col('abonos'),sf:col('saldo final'),
+    mes:col('mes/ano','mes / ano'),cc:H.indexOf('cc')>=0?H.indexOf('cc'):col('centro de costo'),
+    edr:H.indexOf('edr')
+  };
   if(c.dp<0||c.ab<0)throw new Error('Faltan las columnas "Departamento" o "Total de abonos".');
-  const want=per(lastK()+1);
-  let rows=aoa.slice(h+1).filter(r=>r&&/^\d{4}-\d{3}-\d{3}$/.test(String(r[c.cta]).trim()));
-  const found=c.mes<0?[]:[...new Set(rows.map(r=>periodOf(r[c.mes])).filter(Boolean))];
-  if(found.length){
-    if(!found.includes(want))throw new Error('El archivo trae '+found.sort().join(', ')+' y el mes que sigue es '+want+'.');
-    rows=rows.filter(r=>periodOf(r[c.mes])===want);
-  }
-  if(!rows.length)throw new Error('No hay renglones con cuentas en el archivo.');
+  const rawRows=aoa.slice(h+1).filter(r=>r&&/^\d{4}-\d{3}-\d{3}$/.test(String(r[c.cta]).trim()));
+  if(!rawRows.length)throw new Error('No hay renglones con cuentas en el archivo.');
+  const found=c.mes<0?[]:[...new Set(rawRows.map(r=>periodOf(r[c.mes])).filter(Boolean))].sort();
+  const defaultPer=found.length===1?found[0]:(found[0]||per(Math.max(...ALL_M)+1));
+  const filteredRows=found.length>1?rawRows.filter(r=>periodOf(r[c.mes])===defaultPer):rawRows;
   return{
-    want,
+    want:defaultPer,
+    periodsFound:found,
     hasMonth:found.length>0,
     hasSI:c.si>=0,
-    rows:rows.map(r=>{
+    rows:filteredRows.map(r=>{
       const si=c.si<0?0:num(r[c.si]),ca=num(r[c.ca]),ab=num(r[c.ab]),sf=c.sf<0?0:num(r[c.sf]);
       const edr=c.edr>=0&&r[c.edr]!==''?num(r[c.edr]):Math.round((ab-ca)*100)/100;
-      return{cta:String(r[c.cta]).trim(),dp:clean(r[c.dp])||'----------',ds:c.ds<0?'':clean(r[c.ds]),cc:c.cc<0?'':clean(r[c.cc]),si,ca,ab,sf,edr}
+      return{cta:String(r[c.cta]).trim(),dp:clean(r[c.dp])||'----------',ds:c.ds<0?'':clean(r[c.ds]),cc:c.cc<0?'':clean(r[c.cc]),si,ca,ab,sf,edr};
     })
-  }
+  };
 }
 
 function build(){
@@ -236,35 +382,52 @@ function build(){
     const cc=mp.cc[r.dp]||P.pick.cc[r.dp]||clean(r.cc)||'';
     if(!mp.my[r.cta])miss.my[r.cta]=r.ds;
     if(!mp.cc[r.dp]&&!clean(r.cc))miss.cc[r.dp]=r.cc;
-    return[my,cc,r.dp,r.cta,mp.ds[r.cta]||r.ds||r.cta,r.si,r.ca,r.ab,r.sf,r.edr]
+    return[my,cc,r.dp,r.cta,mp.ds[r.cta]||r.ds||r.cta,r.si,r.ca,r.ab,r.sf,r.edr];
   });
-  return{filas,miss}
+  return{filas,miss};
 }
 
 const ALLMY=['Ingresos','Costo','Costo de Personal','Costo Personal Adm','Gastos de Operación','Gastos Administrativos','Activo','Pasivo'];
 
 function panel(){
-  const el=$('#up');if(!el)return;const nx=lastK()+1;
-  $('#sub').textContent='Balanza de enero 2026 a '+mlab(lastK()).toLowerCase()+(lastK()>12?'':' 2026')+' · pesos · clic en barras y celdas para filtrar';
-  $('#load').textContent='Cargar balanza de '+mlab(nx);$('#load').disabled=!ready||!canWrite;
+  const el=$('#up');if(!el)return;
+  const firstM=ALL_M[0],lastM=ALL_M[ALL_M.length-1];
+  $('#sub').textContent='Balanza de '+mlab(firstM).toLowerCase()+' a '+mlab(lastM).toLowerCase()+' · pesos · clic en barras y celdas para filtrar';
+  $('#load').textContent='Cargar balanza (mes anterior o siguiente)';
+  $('#load').disabled=!ready||!canWrite;
   let o=dbMsg?`<div class="card">${esc(dbMsg)}</div>`:'';
   if(LOADED.length&&canWrite){
-    o+=`<div class="s">Meses agregados en este navegador: ${LOADED.map((d,i)=>mlab(BASEMAX+1+i)+' ('+d.periodo+')').join(', ')} · <button id="del" type="button">${P&&P.del?'Confirmar: borrar '+mlab(lastK()):'Quitar '+mlab(lastK())}</button></div>`;
+    o+=`<div class="s">Meses guardados en este navegador: ${LOADED.map(d=>{
+      const mIdx=periodToM(d.periodo);
+      return`${mIdx!==null?mlab(mIdx):d.periodo} (${d.periodo}) <button type="button" data-delper="${esc(d.periodo)}">Quitar</button>`;
+    }).join(' · ')}</div>`;
   }
   if(P&&P.err)o+=`<div class="card al"><b>No se pudo cargar</b><p>${esc(P.err)}</p></div>`;
   if(P&&P.rows){
+    const targetM=periodToM(P.want)??(lastM+1);
     const{filas,miss}=build(),pl=filas.filter(r=>D.my.includes(r[0])),incVal=pl.filter(r=>r[0]==='Ingresos').reduce((s,r)=>s+r[9],0),resVal=pl.reduce((s,r)=>s+r[9],0);
     const warn=[];
-    if(!P.hasMonth)warn.push('El archivo no indica mes: se registrará como '+P.want+'. Confirma que sea el correcto.');
-    if(P.hasSI&&(lastK()%12)){const y=Math.floor(lastK()/12),acc=R.filter(r=>r.my==='Ingresos'&&Math.floor((r.m-1)/12)===y).reduce((s,r)=>s+r.v,0),si=filas.filter(r=>r[0]==='Ingresos').reduce((s,r)=>s+r[5],0);if(Math.abs(si-acc)>Math.max(1,acc*.001))warn.push('El saldo inicial de ingresos ('+fx(si)+') no coincide con el acumulado del historial ('+fx(acc)+'). Revisa que sea la balanza del mes siguiente.')}
+    if(!P.hasMonth)warn.push('El archivo no indica mes: selecciona o confirma el período destino ('+P.want+').');
+    if(P.periodsFound&&P.periodsFound.length>1)warn.push('El archivo contiene varios meses ('+P.periodsFound.join(', ')+'); se cargó '+P.want+'.');
+    if(LOADED.some(d=>d.periodo===P.want))warn.push('Ya existe información guardada para '+P.want+'; al guardar se reemplazará ese mes.');
     if(!incVal)warn.push('El archivo no tiene ingresos en el mes.');
     const sel=(t,k,optsList,val)=>`<label style="display:block;margin:4px 0">${t==='my'?'Cuenta':'Departamento'} <b>${esc(k)}</b> → <select data-pick="${t}" data-key="${esc(k)}"><option value="">Elegir ${t==='my'?'Mayor':'Centro de Costo'}</option>${optsList.map(x=>`<option ${x===val?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`;
     const pend=Object.keys(miss.my).filter(k=>!P.pick.my[k]).length+Object.keys(miss.cc).filter(k=>!P.pick.cc[k]).length;
     const newcc=(k,s)=>[...new Set([...D.cc,s,k].filter(Boolean))];
-    o+=`<div class="card"><h2>Revisa antes de guardar: ${mlab(nx)} (${P.want}) · ${esc(P.name)}</h2><p>${filas.length} renglones · Ingresos ${fx(incVal)} · Costos y gastos ${fx(incVal-resVal)} · Resultado ${fx(resVal)}</p>${warn.map(w=>`<div class="al">${esc(w)}</div>`).join('')}
-${Object.entries(miss.my).map(([k,d])=>sel('my',k+(d?'':''),ALLMY,P.pick.my[k])).join('')}${Object.entries(miss.cc).map(([k,s])=>sel('cc',k,newcc(k,s),P.pick.cc[k])).join('')}
-<div class="sc"><table><tr><th>Mayor</th><th>Centro de Costo</th><th>Mes</th><th>Mes/Año</th><th>Cuenta</th><th>Descripción</th><th>EdR</th></tr>${filas.slice(0,8).map(r=>`<tr><td>${esc(r[0]||'?')}</td><td>${esc(r[1]||'?')}</td><td>${MN[(nx-1)%12]}</td><td>01/${P.want.slice(5)}/${P.want.slice(0,4)}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${fx(r[9])}</td></tr>`).join('')}</table></div>
-<p class="s">Muestra de los primeros 8 renglones.${pend?' Faltan '+pend+' clasificaciones nuevas por elegir.':''}</p><button id="save" type="button" class="on" ${pend||P.busy?'disabled':''}>${P.busy?'Guardando…':'Guardar '+mlab(nx)}</button> <button id="cancel" type="button">Cancelar</button></div>`;
+    const perChoices=candidatePeriods(P.periodsFound||[]);
+    o+=`<div class="card"><h2>Revisa antes de guardar: ${mlab(targetM)} (${esc(P.want)}) · ${esc(P.name)}</h2>
+<label style="display:inline-flex;gap:8px;align-items:center;margin:6px 0">Período destino (soporta meses anteriores o siguientes):
+<select id="wantPer">${perChoices.map(p=>{
+      const pm=periodToM(p);
+      return`<option value="${esc(p)}" ${p===P.want?'selected':''}>${esc(p)} (${pm!==null?esc(mlab(pm)):''})</option>`;
+    }).join('')}</select></label>
+<p>${filas.length} renglones · Ingresos ${fx(incVal)} · Costos y gastos ${fx(incVal-resVal)} · Resultado ${fx(resVal)}</p>${warn.map(w=>`<div class="al">${esc(w)}</div>`).join('')}
+${Object.entries(miss.my).map(([k])=>sel('my',k,ALLMY,P.pick.my[k])).join('')}${Object.entries(miss.cc).map(([k,s])=>sel('cc',k,newcc(k,s),P.pick.cc[k])).join('')}
+<div class="sc"><table><tr><th>Mayor</th><th>Centro de Costo</th><th>Mes</th><th>Mes/Año</th><th>Cuenta</th><th>Descripción</th><th>EdR</th></tr>${filas.slice(0,8).map(r=>{
+      const mZero=(((periodToM(P.want)??1)-1)%12+12)%12;
+      return`<tr><td>${esc(r[0]||'?')}</td><td>${esc(r[1]||'?')}</td><td>${MN[mZero]}</td><td>01/${P.want.slice(5)}/${P.want.slice(0,4)}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${fx(r[9])}</td></tr>`;
+    }).join('')}</table></div>
+<p class="s">Muestra de los primeros 8 renglones.${pend?' Faltan '+pend+' clasificaciones nuevas por elegir.':''}</p><button id="save" type="button" class="on" ${pend||P.busy?'disabled':''}>${P.busy?'Guardando…':'Guardar '+mlab(targetM)+' ('+esc(P.want)+')'}</button> <button id="cancel" type="button">Cancelar</button></div>`;
   }
   el.innerHTML=o;
 }
@@ -286,7 +449,10 @@ async function readFile(f){
 }
 
 document.addEventListener('change',async e=>{
-  if(e.target.id==='file'){
+  if(e.target.id==='wantPer'&&P){
+    P.want=e.target.value;
+    panel();
+  }else if(e.target.id==='file'){
     const f=e.target.files[0];e.target.value='';
     if(f)readFile(f);
   }else if(e.target.id==='impJsonFile'){
@@ -308,6 +474,7 @@ document.addEventListener('change',async e=>{
 
 document.addEventListener('click',async e=>{
   const id=e.target.id;
+  const delPer=e.target.dataset&&e.target.dataset.delper;
   if(id==='load'){$('#file').click()}
   else if(id==='expJson'){
     const blob=new Blob([JSON.stringify(LOADED,null,2)],{type:'application/json'});
@@ -318,17 +485,16 @@ document.addEventListener('click',async e=>{
   else if(id==='impJsonBtn'){$('#impJsonFile').click()}
   else if(id==='cancel'){P=null;panel()}
   else if(id==='save'&&P&&!P.busy){
-    if(P.want!==per(lastK()+1)){P={err:'Los datos cambiaron. Vuelve a elegir el archivo.'};return panel()}
+    if(periodToM(P.want)===null){P={err:'Selecciona un período válido (YYYY-MM).'};return panel()}
     const doc={periodo:P.want,archivo:clean(P.name),filas:build().filas};
     P.busy=true;panel();
     try{await saveMonthDoc(doc);P=null;dbMsg='Guardado '+doc.periodo+' en este navegador.';panel()}
     catch(x){P.busy=false;P={err:'No se pudo guardar en el navegador: '+(x&&x.message||x)};panel()}
   }
-  else if(id==='del'){
-    if(!(P&&P.del)){P={del:true};return panel()}
-    const targetPer=per(lastK());P=null;
-    await deleteMonthDoc(targetPer);
-    dbMsg='Se eliminó '+targetPer+' de este navegador.';panel();
+  else if(delPer){
+    await deleteMonthDoc(delPer);
+    dbMsg='Se eliminó '+delPer+' de este navegador.';
+    panel();
   }
 });
 
@@ -339,7 +505,10 @@ document.addEventListener('click',async e=>{
     dbMsg='Meses cargados desde el almacenamiento local de este navegador.';
     apply(docs);
   }else{
-    dbMsg='Mostrando base enero–octubre 2026. Usa «Cargar balanza» para agregar meses (se guardan en este navegador).';
+    syncMonthAxis(false);
+    fill();
+    render();
+    dbMsg='Mostrando base enero–octubre 2026. Usa «Cargar balanza» para agregar meses anteriores o siguientes.';
     panel();
   }
 })();
